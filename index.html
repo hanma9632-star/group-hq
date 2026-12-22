@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#090d18">
+  <title>Group HQ — Request board</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font-family: Arial, sans-serif;
+      background: #090d18;
+      color: #f4f7ff;
+      font-synthesis: none;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      min-height: 100vh;
+      margin: 0;
+      padding: clamp(1rem, 4vw, 3rem);
+      background: radial-gradient(ellipse at 50% 0, #142643 0, transparent 55%), #090d18;
+    }
+
+    main { width: min(100%, 42rem); margin: 0 auto; }
+    header { margin-bottom: 2rem; }
+    h1 { margin: 0; color: #70d2ff; font-size: clamp(2rem, 7vw, 3rem); letter-spacing: 0.04em; }
+    header p { margin: 0.5rem 0 0; color: #c1ccdf; line-height: 1.6; }
+
+    section {
+      margin-top: 1.5rem;
+      padding: clamp(1rem, 4vw, 1.5rem);
+      border: 1px solid #26344c;
+      border-radius: 1rem;
+      background: #111a2b;
+      box-shadow: 0 1rem 2.5rem #0003;
+    }
+
+    h2 { margin: 0 0 1rem; font-size: 1.25rem; }
+    label { display: block; margin: 1rem 0 0.4rem; color: #e2eafa; font-weight: 700; }
+
+    input, textarea, button {
+      width: 100%;
+      border: 1px solid #394964;
+      border-radius: 0.65rem;
+      font: inherit;
+    }
+
+    input, textarea { padding: 0.85rem 1rem; background: #0b1220; color: #f4f7ff; }
+    textarea { min-height: 7rem; resize: vertical; }
+    input::placeholder, textarea::placeholder { color: #9aa8bf; }
+
+    button {
+      margin-top: 1.25rem;
+      padding: 0.9rem 1rem;
+      border-color: transparent;
+      background: #168bd0;
+      color: white;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    button:hover:not(:disabled) { background: #29a2e8; }
+    button:disabled { cursor: not-allowed; opacity: 0.65; }
+    :focus-visible { outline: 3px solid #ffe08a; outline-offset: 3px; }
+    .hint, .empty, #board-status { color: #aebbd0; line-height: 1.6; }
+    .hint { margin: 0.5rem 0 0; font-size: 0.9rem; }
+    .request-list { display: grid; gap: 0.75rem; margin: 0; padding: 0; list-style: none; }
+    .request { padding: 1rem; border: 1px solid #2b3a54; border-radius: 0.75rem; background: #182237; overflow-wrap: anywhere; }
+    .request p { margin: 0.4rem 0 0; color: #d3dced; line-height: 1.6; white-space: pre-wrap; }
+    .request time { display: block; margin-top: 0.6rem; color: #aebbd0; font-size: 0.85rem; }
+
+    @media (prefers-reduced-motion: no-preference) {
+      button { transition: background-color 150ms ease; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Group HQ</h1>
+      <p>Your friends. Your requests. One place.</p>
+    </header>
+
+    <section aria-labelledby="form-heading">
+      <h2 id="form-heading">Post a request</h2>
+      <form id="request-form">
+        <label for="name">Your name</label>
+        <input id="name" name="name" type="text" autocomplete="name" maxlength="80" placeholder="e.g. Alex" required>
+
+        <label for="details">What's your request?</label>
+        <textarea id="details" name="details" maxlength="1000" placeholder="Tell your group what you need..." required></textarea>
+        <p class="hint">Keep it clear and kind. Up to 1,000 characters.</p>
+
+        <button id="submit-button" type="submit">Submit request</button>
+        <p id="form-status" role="status" aria-live="polite"></p>
+      </form>
+    </section>
+
+    <section aria-labelledby="board-heading">
+      <h2 id="board-heading">Request board</h2>
+      <p id="board-status" role="status" aria-live="polite">Connecting to the shared board…</p>
+      <p id="empty-message" class="empty" hidden>No requests yet. Add the first one above.</p>
+      <ul id="board" class="request-list" aria-label="Requests" aria-live="polite" aria-relevant="additions"></ul>
+    </section>
+  </main>
+
+  <script type="module">
+    import { firebaseConfig } from "./firebase-config.js";
+
+    const form = document.getElementById("request-form");
+    const nameInput = document.getElementById("name");
+    const detailsInput = document.getElementById("details");
+    const submitButton = document.getElementById("submit-button");
+    const formStatus = document.getElementById("form-status");
+    const board = document.getElementById("board");
+    const boardStatus = document.getElementById("board-status");
+    const emptyMessage = document.getElementById("empty-message");
+
+    const configReady = Object.values(firebaseConfig).every(
+      (value) => typeof value === "string" && value.trim() && !value.startsWith("REPLACE_")
+    );
+
+    if (!configReady) {
+      submitButton.disabled = true;
+      boardStatus.textContent = "Firebase is not configured yet. Follow the setup steps in the project README.";
+    } else {
+      const [appSdk, firestoreSdk] = await Promise.all([
+        import("https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js"),
+        import("https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js")
+      ]);
+      const app = appSdk.initializeApp(firebaseConfig);
+      const db = firestoreSdk.getFirestore(app);
+      const requestsQuery = firestoreSdk.query(
+        firestoreSdk.collection(db, "requests"),
+        firestoreSdk.orderBy("createdAt", "desc"),
+        firestoreSdk.limit(100)
+      );
+
+      firestoreSdk.onSnapshot(requestsQuery, (snapshot) => {
+        board.replaceChildren();
+        emptyMessage.hidden = !snapshot.empty;
+
+        for (const requestDoc of snapshot.docs) {
+          const data = requestDoc.data();
+          const item = document.createElement("li");
+          item.className = "request";
+
+          const heading = document.createElement("strong");
+          heading.textContent = data.name;
+
+          const content = document.createElement("p");
+          content.textContent = data.details;
+          item.append(heading, content);
+
+          if (data.createdAt?.toDate) {
+            const time = document.createElement("time");
+            const date = data.createdAt.toDate();
+            time.dateTime = date.toISOString();
+            time.textContent = new Intl.DateTimeFormat(undefined, {
+              dateStyle: "medium",
+              timeStyle: "short"
+            }).format(date);
+            item.append(time);
+          }
+
+          board.append(item);
+        }
+
+        boardStatus.textContent = snapshot.empty
+          ? "The board is ready."
+          : `${snapshot.size} ${snapshot.size === 1 ? "request" : "requests"} on the board.`;
+      }, (error) => {
+        console.error("Could not load the request board:", error);
+        boardStatus.textContent = "Couldn't load requests. Check the Firebase setup and Firestore rules.";
+      });
+
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const name = nameInput.value.trim();
+        const details = detailsInput.value.trim();
+
+        if (!name) {
+          nameInput.setCustomValidity("Please enter your name.");
+          nameInput.reportValidity();
+          nameInput.focus();
+          return;
+        }
+        if (!details) {
+          detailsInput.setCustomValidity("Please enter your request.");
+          detailsInput.reportValidity();
+          detailsInput.focus();
+          return;
+        }
+
+        nameInput.setCustomValidity("");
+        detailsInput.setCustomValidity("");
+        submitButton.disabled = true;
+        formStatus.textContent = "Submitting your request…";
+
+        try {
+          await firestoreSdk.addDoc(firestoreSdk.collection(db, "requests"), {
+            name,
+            details,
+            createdAt: firestoreSdk.serverTimestamp()
+          });
+          detailsInput.value = "";
+          formStatus.textContent = "Request added to the shared board.";
+          detailsInput.focus();
+        } catch (error) {
+          console.error("Could not submit the request:", error);
+          formStatus.textContent = "Couldn't submit the request. Check the Firebase setup and try again.";
+        } finally {
+          submitButton.disabled = false;
+        }
+      });
+
+      nameInput.addEventListener("input", () => nameInput.setCustomValidity(""));
+      detailsInput.addEventListener("input", () => detailsInput.setCustomValidity(""));
+    }
+  </script>
+</body>
+</html>
